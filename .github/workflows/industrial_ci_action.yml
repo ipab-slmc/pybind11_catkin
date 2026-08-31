@@ -46,6 +46,26 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ros-industrial/industrial_ci@master
 
+  # ROS-O (ROS "one" on jammy/noble): pybind11_catkin is a thin wrapper around the system pybind11-dev
+  # (2.9.1 / 2.11.1), i.e. the code path that is *not* exercised on Noetic. Upstream industrial_ci has no
+  # ROS-O support, so this uses rhaschke's fork (ROS_DISTRO=jammy|noble -> ROS_DISTRO=one from
+  # https://ros.packages.techfak.net); py_binding_tools' CI relies on the same fork.
+  ros_o:
+    name: "ROS-O • ${{ matrix.distro }} • system pybind11"
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [jammy, noble]
+    env:
+      ROS_DISTRO: ${{ matrix.distro }}
+      BUILDER: catkin_tools
+      DOWNSTREAM_WORKSPACE: github:arturmiller/pybind11_examples#master github:moveit/py_binding_tools#main
+      BEFORE_SETUP_DOWNSTREAM_WORKSPACE: rm -rf $HOME/target_ws/devel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: rhaschke/industrial_ci@master
+
   # Emulates what bloom/the buildfarm does: generate the debian packaging, build the .deb
   # (dh_auto_install sets DESTDIR), install it, build + import a downstream against it, and
   # finally build with DESTDIR exported globally (issue #16 / PR #19).
