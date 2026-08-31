@@ -1,34 +1,80 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ci:
+  industrial_ci:
+    name: "${{ matrix.distro }} • ${{ matrix.builder }}${{ matrix.variant != 'default' && format(' • {0}', matrix.variant) || '' }}"
     strategy:
       fail-fast: false
       matrix:
         distro: [noetic]
+        # catkin_tools: downstream consumes the *install* space (devel is removed before the downstream build)
+        # catkin_make_isolated_devel: downstream consumes the *devel* space
         builder: [catkin_tools, catkin_make_isolated_devel]
+        # `variant` exists so that the `include` entry below conflicts with the base combinations and
+        # therefore adds a job instead of being merged into the (noetic, catkin_tools) job.
+        variant: [default]
+        include:
+          # Focal ships pybind11-dev 2.4.3 (< PYBIND11_MINIMUM_REQUIRED_VERSION).
+          # Installing it must not be picked up; the vendored copy has to be used.
+          - distro: noetic
+            builder: catkin_tools
+            variant: too-old system pybind11-dev
+            additional_debs: pybind11-dev
     env:
       ROS_DISTRO: ${{ matrix.distro }}
-      DOWNSTREAM_WORKSPACE: github:arturmiller/pybind11_examples#master
+      BUILDER: ${{ matrix.builder }}
+      ADDITIONAL_DEBS: ${{ matrix.additional_debs }}
+      # pybind11_examples: build-only consumers of pybind_add_module (devel + install space)
+      # py_binding_tools: consumer with rostests that import and exercise the built modules.
+      #   Its rostest cannot import the module from a catkin_make_isolated devel space (unrelated to
+      #   pybind11_catkin), so it is only built/tested in the install-space jobs.
+      DOWNSTREAM_WORKSPACE: ${{ matrix.builder != 'catkin_make_isolated_devel' && 'github:arturmiller/pybind11_examples#master github:moveit/py_binding_tools#main' || 'github:arturmiller/pybind11_examples#master' }}
       BEFORE_SETUP_DOWNSTREAM_WORKSPACE: ${{ matrix.builder != 'catkin_make_isolated_devel' && 'rm -rf $HOME/target_ws/devel' || '' }}
-
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v6
       - uses: ros-industrial/industrial_ci@master
 
-  prerelease:
+  # ROS-O (ROS "one" on jammy/noble): pybind11_catkin is a thin wrapper around the system pybind11-dev
+  # (2.9.1 / 2.11.1), i.e. the code path that is *not* exercised on Noetic. Upstream industrial_ci has no
+  # ROS-O support, so this uses rhaschke's fork (ROS_DISTRO=jammy|noble -> ROS_DISTRO=one from
+  # https://ros.packages.techfak.net); py_binding_tools' CI relies on the same fork.
+  ros_o:
+    name: "ROS-O • ${{ matrix.distro }} • system pybind11"
     strategy:
       fail-fast: false
       matrix:
-        distro: [noetic]
+        distro: [jammy, noble]
     env:
       ROS_DISTRO: ${{ matrix.distro }}
-      PRERELEASE: true
-      DOWNSTREAM_WORKSPACE: github:arturmiller/pybind11_examples#master
-
+      BUILDER: catkin_tools
+      DOWNSTREAM_WORKSPACE: github:arturmiller/pybind11_examples#master github:moveit/py_binding_tools#main
+      BEFORE_SETUP_DOWNSTREAM_WORKSPACE: rm -rf $HOME/target_ws/devel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: ros-industrial/industrial_ci@master
+      - uses: actions/checkout@v6
+      - uses: rhaschke/industrial_ci@master
+
+  # Emulates what bloom/the buildfarm does: generate the debian packaging, build the .deb
+  # (dh_auto_install sets DESTDIR), install it, build + import a downstream against it, and
+  # finally build with DESTDIR exported globally (issue #16 / PR #19).
+  debian_package:
+    name: "noetic • bloom/debian packaging + DESTDIR"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test debian package in ros:noetic-ros-base
+        run: |
+          docker run --rm -v "$PWD:/src/pybind11_catkin:ro" ros:noetic-ros-base \
+            bash /src/pybind11_catkin/.github/scripts/debian_package_test.sh
